@@ -1,0 +1,14 @@
+#!/bin/sh
+# arecord stand-in for Claude Code voice mode on a Linux host without a microphone.
+# Claude Code calls: `--version` | a probe writing to /dev/null | a recording to "-" (16 kHz mono s16le raw).
+# The recording comes from the Mac where `mic-serve` runs, over SSH.
+# Which Mac: $MIC_SERVE_HOST, else the first line of ~/.config/mic-serve/host (an ssh destination or Host alias).
+case "$1" in --version) echo "arecord stand-in (mic-serve)"; exit 0 ;; esac
+host=${MIC_SERVE_HOST:-$(head -n1 "$HOME/.config/mic-serve/host" 2>/dev/null)}
+if [ -z "$host" ]; then
+	echo "arecord (mic-serve): set MIC_SERVE_HOST or write the Mac's ssh destination to ~/.config/mic-serve/host" >&2
+	exit 1
+fi
+for a; do last=$a; done
+[ "$last" = "-" ] || exit 0 # probe: never record
+exec ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "exec nc 127.0.0.1 ${MIC_SERVE_PORT:-47811}"

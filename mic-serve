@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""mic-serve: lend this Mac's microphone to Claude Code on a remote Linux host, only while this program runs.
+
+Run it in a Rex tab on the Mac (Rex holds the microphone permission); Ctrl+C ends it.
+It listens on 127.0.0.1 only. The remote host comes in over SSH: its `arecord` stand-in runs
+`nc 127.0.0.1 PORT` on this Mac. Each connection gets a notification, records 16 kHz mono s16le raw,
+stops when the other side hangs up or after MIC_SERVE_MAX_SEK seconds, one at a time.
+"""
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+PORT = int(os.environ.get("MIC_SERVE_PORT", "47811"))
+MAX_SEK = int(os.environ.get("MIC_SERVE_MAX_SEK", "120"))
+NOTIFY = os.environ.get("MIC_SERVE_NOTIFY", "1") != "0"
+REC = ["rec", "-q", "-t", "raw", "-r", "16000", "-e", "signed", "-b", "16", "-c", "1", "-L", "-"]
+
+
+def say(text):
+    print(time.strftime("%H:%M:%S"), text, flush=True)
+    if NOTIFY:
+        subprocess.run(["osascript", "-e", f'display notification "{text}" with title "mic-serve"'],
+                       capture_output=True, timeout=5)
+
+
+def serve(conn):
+    say(f"microphone ON (max {MAX_SEK} s)")
+    p = subprocess.Popen(REC, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(MAX_SEK, p.terminate)
+    timer.start()
+    sent = 0
+    try:
+        while True:
+            data = p.stdout.read1(4096)
+            if not data:
+                break
+            conn.sendall(data)
+            sent += len(data)
+    except OSError:
+        pass  # the remote side hung up: stop recording
+    finally:
+        timer.cancel()
+        p.terminate()
+        p.wait(timeout=5)
+        conn.close()
+    say(f"microphone OFF ({sent / 32000:.1f} s of audio)")
+
+
+def main():
+    if subprocess.run(["sh", "-c", "command -v rec"], capture_output=True).returncode:
+        sys.exit("mic-serve: SoX is missing (brew install sox)")
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", PORT))
+    s.listen(1)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"mic-serve listening on 127.0.0.1:{PORT}; Ctrl+C stops it.", flush=True)
+    try:
+        while True:
+            conn, _ = s.accept()  # one recording at a time; the next one waits
+            serve(conn)
+    except KeyboardInterrupt:
+        print("\nmic-serve stopped.")
+
+
+if __name__ == "__main__":
+    main()
